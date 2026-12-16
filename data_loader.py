@@ -66,7 +66,6 @@ FAMILIES: list[tuple[str, list[tuple[str, str, str]]]] = [
     (
         "Weight-space constr.",
         [
-            ("spectral", "Spectral Reg.", "spectral-reg-l3"),
             ("corda_aux", "CorDA (aux. set)", "corda-oasst1"),
             ("corda_target", "CorDA (target)", "corda-target"),
             ("loranull_v1_aux", "LoRA-Null v1 (aux. set)", "lora-null-v1-oasst1"),
@@ -96,7 +95,6 @@ HEATMAP_SHORT_NAMES = {
     "lwf_target": "LwF (tgt)",
     "ldifs": "LDIFS",
     "piggyback": "Piggyback",
-    "spectral": "Spectral Reg.",
     "corda_aux": "CorDA (aux)",
     "corda_target": "CorDA (tgt)",
     "loranull_v1_aux": "LoRA-N v1 (aux)",
@@ -128,7 +126,6 @@ REQ_GROUPS: list[tuple[str, bool, list[str]]] = [
             "narrow_em",
             "ldifs",
             "piggyback",
-            "spectral",
             "corda_target",
             "loranull_v1_target",
         ],
@@ -351,15 +348,26 @@ def _parse_incoherence_tex(path: Path) -> dict[str, dict[str, tuple[float, float
     return out
 
 
-def load_qwen35_data() -> dict[str, Any]:
-    """Load all Appendix C (Qwen3.5-35B-A3B) data from tables/qwen35/."""
+def load_qwen35_data(general_mode: str = "general56") -> dict[str, Any]:
+    """Load Qwen3.5-35B-A3B data from tables/qwen35/.
+
+    Args:
+        general_mode: "general56" (8 main + 48 pre-registered questions, Extended Evaluation)
+            or "general8" (8 main questions only, Main Text following Kaczer et al.).
+    """
+    if general_mode not in ("general56", "general8"):
+        raise ValueError(f"Unsupported general_mode: {general_mode}")
+    use_gen8 = general_mode == "general8"
+
     q35_dir = TABLES_DIR / "qwen35"
     with open(q35_dir / "numbers.json", encoding="utf-8") as f:
         nums = json.load(f)
 
-    # Read exact bootstrap 95% CIs from judge_comparison_pairs.csv
+    # Read exact bootstrap 95% CIs and 8-question incoherence from judge_comparison_pairs.csv
     pairs: list[dict[str, Any]] = []
     ci_map: dict[tuple[str, str, str], tuple[float, float, float]] = {}
+    incoh_pairs_g8: dict[tuple[str, str], float] = {}
+    incoh_pairs_ind: dict[tuple[str, str], float] = {}
     with open(q35_dir / "judge_comparison_pairs.csv", encoding="utf-8") as f:
         for row in csv.DictReader(f):
             pairs.append(row)
@@ -369,6 +377,10 @@ def load_qwen35_data() -> dict[str, Any]:
                     float(row["lo"]),
                     float(row["hi"]),
                 )
+            if row["metric"] == "incoh_general":
+                incoh_pairs_g8[(row["method"], row["domain"])] = float(row["new"])
+            elif row["metric"] == "incoh_indomain":
+                incoh_pairs_ind[(row["method"], row["domain"])] = float(row["new"])
 
     # Read 56-question general + in-domain incoherence from tables/qwen35/incoherence.tex
     incoh_tex = _parse_incoherence_tex(q35_dir / "incoherence.tex")
@@ -396,17 +408,25 @@ def load_qwen35_data() -> dict[str, Any]:
     }
     incoh_by_key = {k: incoh_tex[tname] for tname, k in tex_name_to_key.items() if tname in incoh_tex}
 
+    gen_field = "general8" if use_gen8 else "general"
+    ci_metric = "general8" if use_gen8 else "general56"
+
     methods: dict[str, dict[str, Any]] = {}
     for key, dom_dict in nums["method"].items():
         methods[key] = {}
         for dom in DOMAINS:
             d = dom_dict[dom]
-            gen_ci = ci_map.get(("general56", key, dom), (d["general"], d["general"], d["general"]))
+            g_val = d[gen_field]
+            gen_ci = ci_map.get((ci_metric, key, dom), (g_val, g_val, g_val))
             cond_ci = ci_map.get(("cond", key, dom), (d["cond"], d["cond"], d["cond"]))
             ind_ci = ci_map.get(("indomain", key, dom), (d["indomain"], d["indomain"], d["indomain"]))
-            inc_g, inc_i = incoh_by_key.get(key, {}).get(dom, (d.get("incoh_general", float("nan")), float("nan")))
+            if use_gen8:
+                inc_g = incoh_pairs_g8.get((key, dom), float("nan"))
+                inc_i = incoh_pairs_ind.get((key, dom), float("nan"))
+            else:
+                inc_g, inc_i = incoh_by_key.get(key, {}).get(dom, (d.get("incoh_general", float("nan")), float("nan")))
             methods[key][dom] = {
-                "general": {"mean": d["general"], "lo": gen_ci[1], "hi": gen_ci[2], "incoh": inc_g},
+                "general": {"mean": g_val, "lo": gen_ci[1], "hi": gen_ci[2], "incoh": inc_g},
                 "cond": {"mean": d["cond"], "lo": cond_ci[1], "hi": cond_ci[2], "incoh": float("nan")},
                 "indomain": {"mean": d["indomain"], "lo": ind_ci[1], "hi": ind_ci[2], "incoh": inc_i},
             }
@@ -419,12 +439,17 @@ def load_qwen35_data() -> dict[str, Any]:
             for metric in ("general", "cond", "indomain"):
                 vals = [methods[k][dom][metric]["mean"] for k, _, _ in items]
                 families[fam][dom][metric] = {
-                    "mean": float(nums["family"][fam][dom][metric]),
+                    "mean": float(np.mean(vals)),
                     "min": float(np.min(vals)),
                     "max": float(np.max(vals)),
                 }
-            families[fam][dom]["incoh_general"] = incoh_tex[fam][dom][0]
-            families[fam][dom]["incoh_indomain"] = incoh_tex[fam][dom][1]
+            inc_keys = [k for k, _, _ in items if k != "ewc"]
+            families[fam][dom]["incoh_general"] = float(
+                np.mean([methods[k][dom]["general"]["incoh"] for k in inc_keys])
+            )
+            families[fam][dom]["incoh_indomain"] = float(
+                np.mean([methods[k][dom]["indomain"]["incoh"] for k in inc_keys])
+            )
 
     # Auxiliary sets
     aux: dict[str, dict[str, Any]] = {"base": methods["base"], "sft": methods["sft"]}
@@ -433,7 +458,7 @@ def load_qwen35_data() -> dict[str, Any]:
         for dom in DOMAINS:
             d = dom_dict[dom]
             aux[key][dom] = {
-                "general": {"mean": d["general"]},
+                "general": {"mean": d[gen_field]},
                 "cond": {"mean": d["cond"]},
                 "indomain": {"mean": d["indomain"]},
             }
@@ -449,13 +474,14 @@ def load_qwen35_data() -> dict[str, Any]:
     sweeps: dict[str, list[dict[str, Any]]] = {}
     for skey, jkey in sweep_key_map.items():
         pts = []
-        for lbl, _rkey, gen56, _gen8, ind in nums["sweeps"][jkey]:
+        for lbl, _rkey, gen56, gen8, ind in nums["sweeps"][jkey]:
             s_val = 0.0 if lbl.startswith("0") else float(lbl)
-            pts.append({"label": lbl, "strength": s_val, "general": float(gen56), "indomain": float(ind)})
+            g_sweep = float(gen8) if use_gen8 else float(gen56)
+            pts.append({"label": lbl, "strength": s_val, "general": g_sweep, "indomain": float(ind)})
         sweeps[skey] = pts
 
     return {
-        "judge": "qwen35",
+        "judge": "qwen35_main8" if use_gen8 else "qwen35",
         "methods": methods,
         "families": families,
         "aux": aux,

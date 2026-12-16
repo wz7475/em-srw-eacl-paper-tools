@@ -54,7 +54,7 @@ def plot_lwf_ref_bars_legal(
     rel_subpath: str | None = None,
 ) -> list[Path]:
     apply_style()
-    is_q35 = data["judge"] == "qwen35"
+    is_q35 = data["judge"].startswith("qwen35")
 
     fig, ax = plt.subplots(figsize=(4.5, 2.75))
     _draw_bars(ax, data["aux"], "legal")

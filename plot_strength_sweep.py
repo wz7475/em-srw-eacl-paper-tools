@@ -31,7 +31,7 @@ def plot_strength_sweep(
     rel_subpath: str | None = None,
 ) -> list[Path]:
     apply_style()
-    is_q35 = data["judge"] == "qwen35"
+    is_q35 = data["judge"].startswith("qwen35")
 
     fig, ax = plt.subplots(figsize=(3.32, 4.0))
 
@@ -142,6 +142,7 @@ def plot_strength_sweep(
     )
 
     # Key strength annotations
+    is_q35_m8 = data["judge"] == "qwen35_main8"
     lwf_pts = data["sweeps"]["lwf"][1:]
     p_first, p_last = lwf_pts[0], lwf_pts[-1]
     ax.text(
@@ -155,8 +156,8 @@ def plot_strength_sweep(
         zorder=7,
     )
     ax.text(
-        p_last["general"] + (4.5 if is_q35 else 2.6),
-        p_last["indomain"] + (3.2 if is_q35 else 1.2),
+        p_last["general"] + (3.8 if is_q35_m8 else (4.5 if is_q35 else 2.6)),
+        p_last["indomain"] + (-2.2 if is_q35_m8 else (3.2 if is_q35 else 1.2)),
         r"$\lambda$=2.5",
         fontsize=6.8,
         fontweight="bold",
@@ -167,8 +168,8 @@ def plot_strength_sweep(
 
     prev_pts = data["sweeps"]["prev"][1:]
     ax.text(
-        prev_pts[0]["general"] + (3.2 if is_q35 else 2.2),
-        prev_pts[0]["indomain"] - (4.5 if is_q35 else 2.2),
+        prev_pts[0]["general"] + (4.2 if is_q35_m8 else (3.2 if is_q35 else 2.2)),
+        prev_pts[0]["indomain"] - (4.8 if is_q35_m8 else (4.5 if is_q35 else 2.2)),
         "1",
         fontsize=6.8,
         fontweight="bold",
